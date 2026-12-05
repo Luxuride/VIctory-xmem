@@ -82,31 +82,6 @@ It fits in 16 GB, but tightly:
 - Frame generation and ray tracing add to memory use: turn them off first when
   it is too tight.
 
-## AppImage
-
-Releases also ship `VIctory-<version>-x86_64.AppImage`: victory.exe with
-everything it loads — Wine built from source with `patches/wine.patch` in its
-server, vkd3d-proton's `d3d12`, DXVK's `dxgi`, `d3dcompiler_47`, DXC and Mesa's
-RADV — so the host needs no `setup.sh`, Wine or Mesa of its own.
-
-```sh
-./VIctory-v0.1.0-x86_64.AppImage            # asks for the game folder once
-./VIctory-v0.1.0-x86_64.AppImage shaders    # or warm, as run.sh's modes
-./VIctory-v0.1.0-x86_64.AppImage play VICTORY_PRESET=medium -- --strict
-```
-
-State lives in `~/.local/share/victory` (`run.conf`, edited with `F1` in the
-title, and the Wine prefix) and the cache in `~/.cache/victory`; `--game-dir
-DIR` answers the folder question for one run. FSR 4's `amdxcffx64.dll` and
-`amd_fidelityfx_upscaler_dx12.dll` are AMD's and not packaged, so they are
-dropped in `~/.local/share/victory/dlls/`. The host needs glibc 2.35 (Ubuntu
-22.04) and a card RADV supports.
-
-`packaging/appimage/` holds the parts and `.github/workflows/build.yml` drives
-them; the dependencies are built once and reused until `setup.sh`,
-`patches/wine.patch` or `build-deps.sh` changes. Pull requests do not build —
-a dispatch with `ref` builds any commit.
-
 ## Configuration
 
 Put settings in `run.conf`, or after the mode:
