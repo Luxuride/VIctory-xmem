@@ -87,7 +87,7 @@ It fits in 16 GB, but tightly:
 Releases also ship `VIctory-<version>-x86_64.AppImage`: victory.exe with
 everything it loads — Wine built from source with `patches/wine.patch` in its
 server, vkd3d-proton's `d3d12`, DXVK's `dxgi`, `d3dcompiler_47`, DXC and Mesa's
-RADV — so a host needs no `setup.sh`, no Wine and no Mesa of its own.
+RADV — so the host needs no `setup.sh`, Wine or Mesa of its own.
 
 ```sh
 ./VIctory-v0.1.0-x86_64.AppImage            # asks for the game folder once
@@ -95,29 +95,17 @@ RADV — so a host needs no `setup.sh`, no Wine and no Mesa of its own.
 ./VIctory-v0.1.0-x86_64.AppImage play VICTORY_PRESET=medium -- --strict
 ```
 
-- The game folder is asked for on the first run and kept in
-  `~/.local/share/victory/run.conf`; `--game-dir DIR` overrides it for one run.
-- Settings are in that same `run.conf` (`F1` in the title edits it), the cache
-  in `~/.cache/victory/`, and the Wine prefix in
-  `~/.local/share/victory/prefix`.
-- FSR 4's `amdxcffx64.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's, so
-  they are not packaged: drop them in `~/.local/share/victory/dlls/` and they
-  are installed at the next start.
-- The image needs a host at least as new as the image it was built on (glibc
-  2.35, Ubuntu 22.04) and a card RADV supports; Mesa is not taken from the
-  host.
-- The workflow does not run on pull requests. A dispatch with `ref` set to a
-  commit builds that commit, and the image's name carries it: `git describe`
-  names the file.
+State lives in `~/.local/share/victory` (`run.conf`, edited with `F1` in the
+title, and the Wine prefix) and the cache in `~/.cache/victory`; `--game-dir
+DIR` answers the folder question for one run. FSR 4's `amdxcffx64.dll` and
+`amd_fidelityfx_upscaler_dx12.dll` are AMD's and not packaged, so they are
+dropped in `~/.local/share/victory/dlls/`. The host needs glibc 2.35 (Ubuntu
+22.04) and a card RADV supports.
 
-`packaging/appimage/` holds the parts: `AppRun.sh` the launcher, `build-deps.sh`
-the dependencies it carries, `mkappdir.sh` the AppDir they are laid out in.
-`.github/workflows/build.yml` drives them, and a tag makes a release.
-
-The dependencies are built once and published as a prerelease tag named after a
-checksum of `setup.sh`, `patches/wine.patch` and `build-deps.sh`. A build that
-finds the tag downloads it in a minute instead of spending 35 on Wine and Mesa;
-change one of those three files and the next build makes a new one.
+`packaging/appimage/` holds the parts and `.github/workflows/build.yml` drives
+them; the dependencies are built once and reused until `setup.sh`,
+`patches/wine.patch` or `build-deps.sh` changes. Pull requests do not build —
+a dispatch with `ref` builds any commit.
 
 ## Configuration
 
