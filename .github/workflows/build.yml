@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit, branch or tag to build (empty: this ref)"
+        description: "Commit (full SHA), branch or tag (empty: this ref)"
         required: false
         type: string
       rebuild-deps:
