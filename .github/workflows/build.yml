@@ -153,9 +153,11 @@ jobs:
             libfontconfig1-dev libgnutls28-dev libpulse-dev \
             libasound2-dev libdbus-1-dev mingw-w64-tools
 
-      # setup.sh asks for these by their unversioned names; the distro
-      # packages keep them under /usr/lib/llvm-<version>/bin.
-      - name: LLVM tools
+      # setup.sh asks for these by the names it uses and the packages keep
+      # them elsewhere: LLVM's tools under /usr/lib/llvm-<version>/bin, and
+      # mingw-w64-tools' widl only as x86_64-w64-mingw32-widl (Debian's plain
+      # widl belongs to wine64-tools, which is not installed here).
+      - name: Cross tools
         if: steps.found.outputs.hit != '1'
         run: |
           llvm=$(ls -d /usr/lib/llvm-* | sort -V | tail -n 1)
@@ -164,6 +166,9 @@ jobs:
               sudo ln -sf "$llvm/bin/$tool" "/usr/local/bin/$tool"
             fi
           done
+          if ! command -v widl >/dev/null 2>&1; then
+            sudo ln -sf /usr/bin/x86_64-w64-mingw32-widl /usr/local/bin/widl
+          fi
           for tool in clang-cl lld-link llvm-lib widl; do
             command -v "$tool" >/dev/null 2>&1 || {
               echo "missing $tool: setup.sh would refuse this host" >&2
