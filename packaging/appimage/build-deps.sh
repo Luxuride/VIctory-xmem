@@ -13,6 +13,11 @@
 #
 # Usage: packaging/appimage/build-deps.sh [libdrm|wayland-protocols|mesa|vkd3d|dlls|wine]...
 #        (default: every step, in that order)
+#        packaging/appimage/build-deps.sh bundle [FILE]
+#        packaging/appimage/build-deps.sh unbundle FILE
+#
+# bundle/unbundle carry the built trees between machines: the dependency job
+# makes one and publishes it, the AppImage job unpacks it instead of building.
 set -euo pipefail
 root=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 deps=$root/deps
@@ -151,10 +156,59 @@ step_wine() {
   echo "wine: $(LD_LIBRARY_PATH="$inst/usr/lib/x86_64-linux-gnu:$inst/usr/lib" "$inst/usr/bin/wine" --version)"
 }
 
+# What the bundle carries: the installed trees mkappdir.sh reads, and nothing
+# it does not (no sources, no build directories, no venv).
+BUNDLE=(libdrm-inst wayland-protocols-inst wine-inst mesa-inst dxc dlls vkd3d/build/libs)
+
+need_zstd() {
+  command -v zstd >/dev/null 2>&1 || { echo "zstd: not installed" >&2; exit 1; }
+}
+
+bundle() {
+  local out=${1:-$deps/victory-deps.tar.zst} have=() d
+  need_zstd
+  for d in "${BUNDLE[@]}"; do
+    if [ -e "$deps/$d" ]; then have+=("$d"); fi
+  done
+  for d in wine-inst mesa-inst; do
+    [ -e "$deps/$d" ] || { echo "nothing to bundle: deps/$d is missing" >&2; exit 1; }
+  done
+  mkdir -p "$(dirname "$out")"
+  echo "bundling ${have[*]}"
+  # Fixed ownership and order so the same trees make the same archive, which
+  # is what lets a checksum stand for a rebuild.
+  tar --sort=name --owner=0 --group=0 --numeric-owner -C "$deps" \
+    -I 'zstd -T0 -3 -q' -cf "$out" "${have[@]}"
+  ( cd "$(dirname "$out")" &&
+    sha256sum "$(basename "$out")" > "$(basename "$out").sha256" )
+  echo "bundle: $out ($(du -h "$out" | cut -f1))"
+}
+
+unbundle() {
+  local in=${1:-} dir
+  [ -n "$in" ] || { echo "usage: $0 unbundle FILE" >&2; exit 1; }
+  [ -f "$in" ] || { echo "$in: no such bundle" >&2; exit 1; }
+  need_zstd
+  if [ -f "$in.sha256" ]; then
+    dir=$(dirname "$in")
+    ( cd "$dir" && sha256sum -c -- "$(basename "$in").sha256" ) ||
+      { echo "$in is not the file its checksum names" >&2; exit 1; }
+  fi
+  mkdir -p "$deps"
+  tar -I 'zstd -d -q' -xf "$in" -C "$deps"
+  echo "unpacked $in into $deps"
+}
+
 if (( $# == 0 )); then set -- libdrm wayland-protocols wine mesa vkd3d dlls; fi
-for step in "$@"; do
-  case "$step" in
-    libdrm|wayland-protocols|wine|mesa|vkd3d|dlls) "step_${step//-/_}" ;;
-    *) echo "usage: $0 [libdrm|wayland-protocols|mesa|vkd3d|dlls|wine]..." >&2; exit 1 ;;
+while (( $# )); do
+  case "$1" in
+    bundle) shift; bundle "$@"; exit 0 ;;
+    unbundle) shift; unbundle "$@"; exit 0 ;;
+    libdrm|wayland-protocols|wine|mesa|vkd3d|dlls) "step_${1//-/_}" ;;
+    *)
+      echo "usage: $0 [libdrm|wayland-protocols|wine|mesa|vkd3d|dlls]... | bundle [FILE] | unbundle FILE" >&2
+      exit 1
+      ;;
   esac
+  shift
 done

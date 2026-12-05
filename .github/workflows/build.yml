@@ -8,6 +8,11 @@ name: Build
 #                 d3d12, DXVK's dxgi, d3dcompiler_47, DXC and Mesa's RADV,
 #                 laid out by packaging/appimage/mkappdir.sh
 #
+# The dependencies are built once and published as a prerelease tag named after
+# a checksum of the files they are built from. A run that finds that tag
+# downloads it instead of spending 35 minutes on Wine and Mesa, so the common
+# case is a three-minute job.
+#
 # The title is never packaged: the image asks for the folder holding
 # game_scarlett_master.exe on first run and keeps the answer in the user's
 # run.conf. What is packaged needs a host at least as new as the build image,
@@ -26,6 +31,11 @@ on:
         description: "Commit, branch or tag to build (empty: this ref)"
         required: false
         type: string
+      rebuild-deps:
+        description: "Rebuild the dependencies even if a bundle is published"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,11 +81,150 @@ jobs:
           path: target/release/victory.exe
           if-no-files-found: error
 
+  deps:
+    name: dependencies
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    outputs:
+      # Everything the image carries is built from setup.sh, the Wine patch and
+      # build-deps.sh, so their contents name the bundle: the same files are
+      # the same bundle, and a tag cannot hold one it was not built for.
+      tag: deps-${{ steps.key.outputs.key }}
+      published: ${{ steps.found.outputs.hit || steps.pub.outputs.published }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Key
+        id: key
+        run: |
+          key=$(cat setup.sh patches/wine.patch \
+                  packaging/appimage/build-deps.sh \
+                  .github/workflows/build.yml | sha256sum | cut -c1-12)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Published?
+        id: found
+        env:
+          TAG: deps-${{ steps.key.outputs.key }}
+          REBUILD: ${{ inputs.rebuild-deps }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          if [ "$REBUILD" = "true" ]; then
+            echo "the dispatch asked for a rebuild"; exit 0
+          fi
+          repo=$GITHUB_REPOSITORY
+          if ! gh release view "$TAG" --repo "$repo" >/dev/null; then
+            echo "$TAG is not published"; exit 0
+          fi
+          if ! gh release download "$TAG" --repo "$repo" --dir dist \
+               --pattern '*.tar.zst' --pattern '*.tar.zst.sha256'; then
+            echo "$TAG cannot be downloaded"; rm -rf dist; exit 0
+          fi
+          # A tag that was moved, or a download that was cut short, rebuilds
+          # rather than feeding the next job something else.
+          if ( cd dist && sha256sum -c -- *.sha256 ); then
+            echo "hit=1" >> "$GITHUB_OUTPUT"
+          else
+            rm -rf dist
+          fi
+
+      - name: Dependencies
+        if: steps.found.outputs.hit != '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build python3-venv python3-pip \
+            xz-utils unzip curl git patch flex bison gettext file zstd \
+            clang lld llvm glslang-tools \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
+            binutils-mingw-w64-x86-64 \
+            libvulkan-dev libelf-dev zlib1g-dev libzstd-dev \
+            libx11-dev libx11-xcb-dev libxext-dev libxshmfence-dev \
+            libxrandr-dev libxi-dev libxfixes-dev libxcb1-dev \
+            libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev \
+            libxcb-shm0-dev libxcb-randr0-dev libxcb-sync-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libudev-dev \
+            libwayland-dev wayland-protocols libwayland-bin \
+            libxcursor-dev libxinerama-dev libfreetype-dev \
+            libfontconfig1-dev libgnutls28-dev libpulse-dev \
+            libasound2-dev libdbus-1-dev mingw-w64-tools
+
+      # setup.sh asks for these by their unversioned names; the distro
+      # packages keep them under /usr/lib/llvm-<version>/bin.
+      - name: LLVM tools
+        if: steps.found.outputs.hit != '1'
+        run: |
+          llvm=$(ls -d /usr/lib/llvm-* | sort -V | tail -n 1)
+          for tool in clang-cl lld-link llvm-lib; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              sudo ln -sf "$llvm/bin/$tool" "/usr/local/bin/$tool"
+            fi
+          done
+          for tool in clang-cl lld-link llvm-lib widl; do
+            command -v "$tool" >/dev/null 2>&1 || {
+              echo "missing $tool: setup.sh would refuse this host" >&2
+              exit 1
+            }
+          done
+
+      # The interesting step: ~35 minutes of Mesa, vkd3d-proton and Wine.
+      - name: Build
+        if: steps.found.outputs.hit != '1'
+        run: packaging/appimage/build-deps.sh
+
+      - name: Bundle
+        if: steps.found.outputs.hit != '1'
+        env:
+          TAG: deps-${{ steps.key.outputs.key }}
+        run: packaging/appimage/build-deps.sh bundle "dist/$TAG-x86_64.tar.zst"
+
+      - name: Publish
+        id: pub
+        # A pull request from a fork cannot write a release; it hands the
+        # bundle to the next job as an artifact instead.
+        if: >-
+          steps.found.outputs.hit != '1' &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          TAG: deps-${{ steps.key.outputs.key }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          if gh release view "$TAG" --repo "$repo" >/dev/null; then
+            gh release upload "$TAG" --repo "$repo" --clobber \
+              dist/*.tar.zst dist/*.tar.zst.sha256
+          else
+            gh release create "$TAG" --repo "$repo" --prerelease \
+              --title "Dependency bundle ${TAG#deps-}" \
+              --notes "What the AppImage carries: Wine 11.20 with
+          patches/wine.patch in its server, Mesa 26.3.1's RADV, vkd3d-proton,
+          dxgi, d3dcompiler_47 and DXC, built on Ubuntu 22.04 (glibc 2.35). Not
+          a release: nothing here is for players." \
+              dist/*.tar.zst dist/*.tar.zst.sha256
+          fi
+          echo "published=1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: >-
+          steps.found.outputs.hit != '1' &&
+          steps.pub.outputs.published != '1'
+        with:
+          name: victory-deps
+          path: |
+            dist/*.tar.zst
+            dist/*.tar.zst.sha256
+          if-no-files-found: error
+
   appimage:
     name: AppImage
-    needs: exe
+    needs: [exe, deps]
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -92,75 +241,39 @@ jobs:
           echo "version=$describe" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config ninja-build python3-venv python3-pip \
-            xz-utils unzip curl git patch flex bison gettext file \
-            clang lld llvm glslang-tools \
-            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
-            binutils-mingw-w64-x86-64 \
-            libvulkan-dev libelf-dev zlib1g-dev libzstd-dev \
-            libx11-dev libx11-xcb-dev libxext-dev libxshmfence-dev \
-            libxrandr-dev libxi-dev libxfixes-dev libxcb1-dev \
-            libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev \
-            libxcb-shm0-dev libxcb-randr0-dev libxcb-sync-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libudev-dev \
-            libwayland-dev wayland-protocols libwayland-bin \
-            libxcursor-dev libxinerama-dev libfreetype-dev \
-            libfontconfig1-dev libgnutls28-dev libpulse-dev \
-            libasound2-dev libdbus-1-dev mingw-w64-tools
+      # The one package this job needs: mkappdir.sh compresses nothing, but the
+      # bundle arrives compressed.
+      - run: sudo apt-get update && sudo apt-get install -y zstd
 
-      # setup.sh asks for these three by their unversioned names; the distro
-      # packages keep them under /usr/lib/llvm-<version>/bin.
-      - name: LLVM tools
-        run: |
-          llvm=$(ls -d /usr/lib/llvm-* | sort -V | tail -n 1)
-          for tool in clang-cl lld-link llvm-lib; do
-            if ! command -v "$tool" >/dev/null 2>&1; then
-              sudo ln -sf "$llvm/bin/$tool" "/usr/local/bin/$tool"
-            fi
-          done
-          for tool in clang-cl lld-link llvm-lib widl; do
-            command -v "$tool" >/dev/null 2>&1 || {
-              echo "missing $tool: setup.sh would refuse this host" >&2
-              exit 1
-            }
-          done
-
-      - name: victory.exe
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: victory-exe
           path: build
 
-      # The interesting step: ~35 minutes of Mesa, vkd3d-proton and Wine.
-      #
-      # The cache is only read on a pull request and only written off one: a
-      # branch that ships nothing must not be able to seed what a release
-      # builds from.
-      # setup.sh and the Wine patch decide what the dependencies are, so a
-      # change to either one rebuilds them.
-      - name: Dependencies cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: deps
-          key: >-
-            deps-${{ hashFiles('setup.sh', 'patches/wine.patch',
-            'packaging/appimage/build-deps.sh') }}
+      # The bundle the dependencies job found, or built and published.
+      - name: Dependency bundle
+        if: needs.deps.outputs.published == '1'
+        env:
+          TAG: ${{ needs.deps.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern '*.tar.zst' --pattern '*.tar.zst.sha256'
 
-      - name: Build dependencies
-        run: packaging/appimage/build-deps.sh
-
-      - name: Save dependencies cache
-        if: github.event_name != 'pull_request'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      # A fork's pull request that changes the dependencies cannot publish one,
+      # so the job before this one hands it over as an artifact.
+      - name: Dependency bundle (from this run)
+        if: needs.deps.outputs.published != '1'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          path: deps
-          key: >-
-            deps-${{ hashFiles('setup.sh', 'patches/wine.patch',
-            'packaging/appimage/build-deps.sh') }}
+          name: victory-deps
+          path: dist
+
+      - name: Unpack dependencies
+        run: |
+          bundle=$(ls dist/deps-*.tar.zst)
+          packaging/appimage/build-deps.sh unbundle "$bundle"
 
       - name: Assemble and package
         env:
@@ -179,6 +292,7 @@ jobs:
             echo "version $VERSION"
             echo "commit $COMMIT"
             echo "ref $REF"
+            echo "deps $(ls dist/deps-*.tar.zst | xargs -n1 basename)"
             echo "appimage $(du -h "dist/$image" | cut -f1)"
             echo "wine $wine"
             echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -195,8 +309,9 @@ jobs:
             echo "|--|--|"
             echo "| version | \`$VERSION\` |"
             echo "| commit | \`$COMMIT\` |"
+            echo "| deps | \`$(ls dist/deps-*.tar.zst | xargs -n1 basename)\` |"
             echo "| appimage | \`$(du -h dist/*.AppImage | cut -f1)\` |"
-            echo "| sha256 | \`$(cut -d' ' -f1 dist/*.sha256)\` |"
+            echo "| sha256 | \`$(cut -d' ' -f1 dist/*.AppImage.sha256)\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -204,7 +319,7 @@ jobs:
           name: victory-appimage
           path: |
             dist/*.AppImage
-            dist/*.sha256
+            dist/*.AppImage.sha256
             build.txt
           if-no-files-found: error
 

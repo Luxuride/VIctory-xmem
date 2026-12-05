@@ -113,6 +113,11 @@ RADV — so a host needs no `setup.sh`, no Wine and no Mesa of its own.
 the dependencies it carries, `mkappdir.sh` the AppDir they are laid out in.
 `.github/workflows/build.yml` drives them, and a tag makes a release.
 
+The dependencies are built once and published as a prerelease tag named after a
+checksum of `setup.sh`, `patches/wine.patch` and `build-deps.sh`. A build that
+finds the tag downloads it in a minute instead of spending 35 on Wine and Mesa;
+change one of those three files and the next build makes a new one.
+
 ## Configuration
 
 Put settings in `run.conf`, or after the mode:
