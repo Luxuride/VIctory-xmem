@@ -1,0 +1,160 @@
+#!/bin/bash
+# Everything the VIctory AppImage carries, built under deps/:
+#
+#   libdrm 2.4.133             Mesa's RADV client needs it at runtime
+#   wayland-protocols 1.49     Mesa's meson asks for >= 1.49
+#   Mesa 26.3.1 RADV           built by setup.sh mesa, at this libdrm
+#   vkd3d-proton               built by setup.sh vkd3d
+#   dxgi/d3dcompiler_47/dxc    fetched by setup.sh dlls
+#   Wine 11.20                 patches/wine.patch applies to it (offset only)
+#
+# Nothing here bundles glibc, so the build host sets the floor: CI uses
+# ubuntu-22.04 (glibc 2.35) so the image runs on hosts at least that new.
+#
+# Usage: packaging/appimage/build-deps.sh [libdrm|wayland-protocols|mesa|vkd3d|dlls|wine]...
+#        (default: every step, in that order)
+set -euo pipefail
+root=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+deps=$root/deps
+tarballs=$deps/tarballs
+
+# name, the folder it is unpacked into under deps/, url, sha256
+LIBDRM=(libdrm-2.4.133 libdrm-src \
+  https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz \
+  fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5)
+WAYLAND_PROTOCOLS=(wayland-protocols-1.49 wayland-protocols-src \
+  https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/wayland-protocols-1.49.tar.xz \
+  ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14)
+WINE=(wine-11.20 wine-src \
+  https://dl.winehq.org/wine/source/11.x/wine-11.20.tar.xz \
+  eac8ca448f9c0087f963026b4dc276d1e2b7fbb64056edc093e59bbb7e56fe28)
+
+fetch() {
+  local name=$1 url=$2 sum=$3 to=$tarballs/$(basename "${2%%#*}")
+  if [ -f "$to" ] && echo "$sum  $to" | sha256sum -c --status; then return; fi
+  mkdir -p "$tarballs"
+  echo "fetching $name"
+  curl -fL --retry 3 -sS -o "$to.part" "$url"
+  if ! echo "$sum  $to.part" | sha256sum -c --status; then
+    echo "$url is not the file expected" >&2
+    exit 1
+  fi
+  mv "$to.part" "$to"
+}
+
+unpack() {
+  local name=$1 dir=$deps/$2 url=$3 sum=$4
+  fetch "$name" "$url" "$sum"
+  if [ -d "$dir" ]; then return; fi
+  mkdir -p "$dir"
+  tar -xJf "$tarballs/$(basename "$url")" -C "$dir" --strip-components 1
+}
+
+# The meson setup tools come from setup.sh's venv, the one it makes for Mesa.
+ensure_meson() {
+  if ! "$deps/venv/bin/meson" --version >/dev/null 2>&1; then
+    python3 -m venv --clear "$deps/venv"
+    "$deps/venv/bin/pip" install -q --disable-pip-version-check \
+      meson mako pyyaml packaging
+  fi
+  # setup.sh leaves ninja to the host; here the build may be the only thing on
+  # the machine that needs it, so it comes with meson when the host has none.
+  if ! command -v ninja >/dev/null 2>&1 && ! "$deps/venv/bin/ninja" --version >/dev/null 2>&1; then
+    "$deps/venv/bin/pip" install -q --disable-pip-version-check ninja
+  fi
+  export PATH=$deps/venv/bin:$PATH
+}
+
+# meson installs into lib, lib64 or lib/<multiarch> depending on the host, so
+# the .pc files are found rather than assumed.
+libdirs() {
+  local pref=$1 d
+  for d in "$pref"/lib "$pref"/lib64 "$pref"/lib/*; do
+    if [ -d "$d" ]; then printf '%s\n' "$d"; fi
+  done
+}
+
+pkg_config_path() {
+  local d out=("$deps/wayland-protocols-inst/share/pkgconfig")
+  while read -r d; do out+=("$d/pkgconfig"); done < <(libdirs "$deps/libdrm-inst")
+  ( IFS=:; printf '%s' "${out[*]}" )
+}
+
+step_libdrm() {
+  ensure_meson
+  unpack "${LIBDRM[@]}"
+  local b=$deps/libdrm-build
+  if [ ! -f "$b/build.ninja" ]; then
+    meson setup "$b" "$deps/libdrm-src" --prefix "$deps/libdrm-inst" --buildtype release \
+      -Dtests=false -Dman-pages=disabled -Dvalgrind=disabled -Dudev=false \
+      -Damdgpu=enabled -Dradeon=disabled -Dintel=disabled -Dnouveau=disabled \
+      -Dvmwgfx=disabled -Dfreedreno=disabled -Dvc4=disabled -Detnaviv=disabled
+  fi
+  meson install -C "$b"
+}
+
+step_wayland_protocols() {
+  ensure_meson
+  unpack "${WAYLAND_PROTOCOLS[@]}"
+  local b=$deps/wayland-protocols-build
+  if [ ! -f "$b/build.ninja" ]; then
+    meson setup "$b" "$deps/wayland-protocols-src" --prefix "$deps/wayland-protocols-inst" \
+      --buildtype release -Dtests=false
+  fi
+  meson install -C "$b"
+}
+
+# setup.sh's own steps, with the pinned libdrm and wayland-protocols in front
+# of the host's, and the Wine built below on PATH for its tool check.
+setup_step() {
+  PKG_CONFIG_PATH="$(pkg_config_path)${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  LD_LIBRARY_PATH="$deps/wine-inst/usr/lib/x86_64-linux-gnu:$deps/wine-inst/usr/lib:$deps/libdrm-inst/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  PATH="$deps/wine-inst/usr/bin:$PATH" \
+    "$root/setup.sh" "$@"
+}
+
+step_dlls() { ensure_meson; setup_step dlls; }
+step_mesa() { ensure_meson; setup_step mesa; }
+step_vkd3d() { ensure_meson; setup_step vkd3d; }
+
+step_wine() {
+  unpack "${WINE[@]}"
+  local src=$deps/wine-src plain=$deps/wine-build inst=$deps/wine-inst
+  if [ ! -f "$src/.victory-patched" ]; then
+    # setup.sh only patches the server of the Wine a host already runs, and
+    # silently falls back to the system wineserver when the patch does not
+    # apply. The image has one Wine and it must be the patched one.
+    if ! git -C "$src" apply --check "$root/patches/wine.patch" 2>"$src/.victory-apply.log"; then
+      echo "patches/wine.patch does not apply to ${WINE[0]}: rebase it on a newer Wine" >&2
+      cat "$src/.victory-apply.log" >&2
+      exit 1
+    fi
+    git -C "$src" apply "$root/patches/wine.patch"
+    touch "$src/.victory-patched"
+  fi
+  mkdir -p "$plain"
+  if [ ! -f "$plain/Makefile" ]; then
+    ( cd "$plain" && "$src/configure" --prefix=/usr --enable-win64 --disable-tests )
+  fi
+  echo "building wine (this is the long step)"
+  make -C "$plain" -j"$(nproc)"
+  rm -rf "$inst"
+  make -C "$plain" install DESTDIR="$inst"
+  # Debug info is most of an unstripped Wine; the image ships stripped ones.
+  if [ "${NOSTRIP:-0}" != 1 ]; then
+    find "$inst" -name '*.so' -o -name '*.so.*' | xargs -r strip --strip-unneeded
+    find "$inst" -name '*.dll' -o -name '*.exe' -o -name '*.drv' | xargs -r x86_64-w64-mingw32-strip
+  fi
+  # The patched wineserver is the point: check that it is there and runs.
+  [ -x "$inst/usr/bin/wineserver" ] || { echo "no wineserver in the Wine install" >&2; exit 1; }
+  [ -x "$inst/usr/bin/wine" ] || { echo "no wine in the Wine install" >&2; exit 1; }
+  echo "wine: $(LD_LIBRARY_PATH="$inst/usr/lib/x86_64-linux-gnu:$inst/usr/lib" "$inst/usr/bin/wine" --version)"
+}
+
+if (( $# == 0 )); then set -- libdrm wayland-protocols wine mesa vkd3d dlls; fi
+for step in "$@"; do
+  case "$step" in
+    libdrm|wayland-protocols|wine|mesa|vkd3d|dlls) "step_${step//-/_}" ;;
+    *) echo "usage: $0 [libdrm|wayland-protocols|mesa|vkd3d|dlls|wine]..." >&2; exit 1 ;;
+  esac
+done
