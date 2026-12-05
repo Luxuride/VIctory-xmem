@@ -48,20 +48,24 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# The actions are taken at their major tag, which is how their publishers keep
+# them: a pinned commit stops receiving the runner-side fixes these jobs rely
+# on, and what the image is built from is this repository's own code.
+
 jobs:
   exe:
     name: victory.exe
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
           persist-credentials: false
       # The version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           key: exe
       - name: Build
@@ -76,7 +80,7 @@ jobs:
           echo "commit $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           echo "size $(stat -c %s target/release/victory.exe) bytes" \
             >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v7
         with:
           name: victory-exe
           path: target/release/victory.exe
@@ -95,7 +99,7 @@ jobs:
       # job leaves that tag published either way, so this is the only hand-off.
       tag: deps-${{ steps.key.outputs.key }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
@@ -216,7 +220,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
@@ -235,7 +239,7 @@ jobs:
       # bundle arrives compressed.
       - run: sudo apt-get update && sudo apt-get install -y zstd
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@v8
         with:
           name: victory-exe
           path: build
@@ -294,7 +298,7 @@ jobs:
             echo "| sha256 | \`$(cut -d' ' -f1 dist/*.AppImage.sha256)\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@v7
         with:
           name: victory-appimage
           path: |
@@ -312,11 +316,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@v8
         with:
           name: victory-exe
           path: assets
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@v8
         with:
           name: victory-appimage
           path: assets
