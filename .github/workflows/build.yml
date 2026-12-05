@@ -21,10 +21,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  pull_request:
-  # A run can be started for any commit, branch or tag, which is how an
-  # AppImage for a commit no tag points at is made: dispatch, put the commit
-  # in "ref", and the artifact lands in this run named after that commit.
+  # Pull requests do not run this: a fork's pull request would run the
+  # dependencies step in a repository that cannot publish them, and 35 minutes
+  # of Wine per push is not a review aid. A branch is built by dispatching it,
+  # which is also how an AppImage for a commit no tag points at is made: put
+  # the commit in "ref" and the artifact lands in that run named after it.
   workflow_dispatch:
     inputs:
       ref:
@@ -85,12 +86,14 @@ jobs:
     name: dependencies
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    permissions:
+      contents: write
     outputs:
       # Everything the image carries is built from setup.sh, the Wine patch and
       # build-deps.sh, so their contents name the bundle: the same files are
-      # the same bundle, and a tag cannot hold one it was not built for.
+      # the same bundle, and a tag cannot hold one it was not built for. The
+      # job leaves that tag published either way, so this is the only hand-off.
       tag: deps-${{ steps.key.outputs.key }}
-      published: ${{ steps.found.outputs.hit || steps.pub.outputs.published }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -188,13 +191,7 @@ jobs:
         run: packaging/appimage/build-deps.sh bundle "dist/$TAG-x86_64.tar.zst"
 
       - name: Publish
-        id: pub
-        # A pull request from a fork cannot write a release; it hands the
-        # bundle to the next job as an artifact instead.
-        if: >-
-          steps.found.outputs.hit != '1' &&
-          (github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository)
+        if: steps.found.outputs.hit != '1'
         env:
           TAG: deps-${{ steps.key.outputs.key }}
           GH_TOKEN: ${{ github.token }}
@@ -212,18 +209,6 @@ jobs:
           a release: nothing here is for players." \
               dist/*.tar.zst dist/*.tar.zst.sha256
           fi
-          echo "published=1" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: >-
-          steps.found.outputs.hit != '1' &&
-          steps.pub.outputs.published != '1'
-        with:
-          name: victory-deps
-          path: |
-            dist/*.tar.zst
-            dist/*.tar.zst.sha256
-          if-no-files-found: error
 
   appimage:
     name: AppImage
@@ -257,7 +242,6 @@ jobs:
 
       # The bundle the dependencies job found, or built and published.
       - name: Dependency bundle
-        if: needs.deps.outputs.published == '1'
         env:
           TAG: ${{ needs.deps.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
@@ -265,15 +249,6 @@ jobs:
           mkdir -p dist
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
             --pattern '*.tar.zst' --pattern '*.tar.zst.sha256'
-
-      # A fork's pull request that changes the dependencies cannot publish one,
-      # so the job before this one hands it over as an artifact.
-      - name: Dependency bundle (from this run)
-        if: needs.deps.outputs.published != '1'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: victory-deps
-          path: dist
 
       - name: Unpack dependencies
         run: |

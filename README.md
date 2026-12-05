@@ -106,8 +106,9 @@ RADV — so a host needs no `setup.sh`, no Wine and no Mesa of its own.
 - The image needs a host at least as new as the image it was built on (glibc
   2.35, Ubuntu 22.04) and a card RADV supports; Mesa is not taken from the
   host.
-- A workflow dispatch with `ref` set to a commit builds that commit, and the
-  image's name carries it: `git describe` names the file.
+- The workflow does not run on pull requests. A dispatch with `ref` set to a
+  commit builds that commit, and the image's name carries it: `git describe`
+  names the file.
 
 `packaging/appimage/` holds the parts: `AppRun.sh` the launcher, `build-deps.sh`
 the dependencies it carries, `mkappdir.sh` the AppDir they are laid out in.
