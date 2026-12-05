@@ -145,8 +145,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build python3-venv python3-pip \
-            xz-utils unzip curl git patch flex bison gettext file zstd \
-            clang lld llvm glslang-tools \
+            cmake xz-utils unzip curl git patch flex bison gettext file zstd \
+            clang lld llvm \
             gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
             binutils-mingw-w64-x86-64 \
             libvulkan-dev libelf-dev zlib1g-dev libzstd-dev \

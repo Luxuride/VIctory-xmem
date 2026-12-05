@@ -3,6 +3,7 @@
 #
 #   libdrm 2.4.133             Mesa's RADV client needs it at runtime
 #   wayland-protocols 1.49     Mesa's meson asks for >= 1.49
+#   glslang 16.7.0             Mesa's meson asks for glslangValidator >= 12.2
 #   Mesa 26.3.1 RADV           built by setup.sh mesa, at this libdrm
 #   vkd3d-proton               built by setup.sh vkd3d
 #   dxgi/d3dcompiler_47/dxc    fetched by setup.sh dlls
@@ -11,7 +12,8 @@
 # Nothing here bundles glibc, so the build host sets the floor: CI uses
 # ubuntu-22.04 (glibc 2.35) so the image runs on hosts at least that new.
 #
-# Usage: packaging/appimage/build-deps.sh [libdrm|wayland-protocols|mesa|vkd3d|dlls|wine]...
+# Usage: packaging/appimage/build-deps.sh \
+#          [libdrm|wayland-protocols|glslang|mesa|vkd3d|dlls|wine]...
 #        (default: every step, in that order)
 #        packaging/appimage/build-deps.sh bundle [FILE]
 #        packaging/appimage/build-deps.sh unbundle FILE
@@ -33,6 +35,9 @@ WAYLAND_PROTOCOLS=(wayland-protocols-1.49 wayland-protocols-src \
 WINE=(wine-11.20 wine-src \
   https://dl.winehq.org/wine/source/11.x/wine-11.20.tar.xz \
   eac8ca448f9c0087f963026b4dc276d1e2b7fbb64056edc093e59bbb7e56fe28)
+GLSLANG=(glslang-16.7.0 glslang-src \
+  https://github.com/KhronosGroup/glslang/archive/refs/tags/16.7.0.tar.gz \
+  68b6beb0d4575fdac61b0530a46a427993543124f751fd08954048b4bf6ec04e)
 
 fetch() {
   local name=$1 url=$2 sum=$3 to=$tarballs/$(basename "${2%%#*}")
@@ -52,7 +57,8 @@ unpack() {
   fetch "$name" "$url" "$sum"
   if [ -d "$dir" ]; then return; fi
   mkdir -p "$dir"
-  tar -xJf "$tarballs/$(basename "$url")" -C "$dir" --strip-components 1
+  # -x alone, so an xz or a gz tarball both unpack.
+  tar -xf "$tarballs/$(basename "$url")" -C "$dir" --strip-components 1
 }
 
 # The meson setup tools come from setup.sh's venv, the one it makes for Mesa.
@@ -109,12 +115,31 @@ step_wayland_protocols() {
   meson install -C "$b"
 }
 
+# Mesa's meson refuses to configure RADV without glslangValidator >= 12.2
+# (deps/mesa/meson.build:757, for the BVH preambles), and jammy ships 11.8.
+# cmake is the one tool this step needs that the others do not.
+step_glslang() {
+  unpack "${GLSLANG[@]}"
+  command -v cmake >/dev/null 2>&1 || { echo "cmake: not installed" >&2; exit 1; }
+  local b=$deps/glslang-build inst=$deps/glslang-inst gen=()
+  if [ ! -f "$b/build.ninja" ]; then
+    if command -v ninja >/dev/null 2>&1; then gen=(-G Ninja); fi
+    cmake -S "$deps/glslang-src" -B "$b" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$inst" -DENABLE_OPT=OFF -DENABLE_CTEST=OFF \
+      -DGLSLANG_TESTS=OFF -DBUILD_EXTERNAL=OFF
+  fi
+  cmake --build "$b" -j"$(nproc)"
+  cmake --install "$b"
+  "$inst/bin/glslangValidator" --version | head -1
+}
+
 # setup.sh's own steps, with the pinned libdrm and wayland-protocols in front
-# of the host's, and the Wine built below on PATH for its tool check.
+# of the host's, the glslang built above ahead of any the host has, and the
+# Wine built below on PATH for its tool check.
 setup_step() {
   PKG_CONFIG_PATH="$(pkg_config_path)${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
   LD_LIBRARY_PATH="$deps/wine-inst/usr/lib/x86_64-linux-gnu:$deps/wine-inst/usr/lib:$deps/libdrm-inst/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  PATH="$deps/wine-inst/usr/bin:$PATH" \
+  PATH="$deps/glslang-inst/bin:$deps/wine-inst/usr/bin:$PATH" \
     "$root/setup.sh" "$@"
 }
 
@@ -158,7 +183,8 @@ step_wine() {
 
 # What the bundle carries: the installed trees mkappdir.sh reads, and nothing
 # it does not (no sources, no build directories, no venv).
-BUNDLE=(libdrm-inst wayland-protocols-inst wine-inst mesa-inst dxc dlls vkd3d/build/libs)
+BUNDLE=(libdrm-inst wayland-protocols-inst glslang-inst wine-inst mesa-inst dxc dlls
+  vkd3d/build/libs)
 
 need_zstd() {
   command -v zstd >/dev/null 2>&1 || { echo "zstd: not installed" >&2; exit 1; }
@@ -199,14 +225,17 @@ unbundle() {
   echo "unpacked $in into $deps"
 }
 
-if (( $# == 0 )); then set -- libdrm wayland-protocols wine mesa vkd3d dlls; fi
+if (( $# == 0 )); then
+  set -- libdrm wayland-protocols wine glslang mesa vkd3d dlls
+fi
 while (( $# )); do
   case "$1" in
     bundle) shift; bundle "$@"; exit 0 ;;
     unbundle) shift; unbundle "$@"; exit 0 ;;
-    libdrm|wayland-protocols|wine|mesa|vkd3d|dlls) "step_${1//-/_}" ;;
+    libdrm|wayland-protocols|glslang|wine|mesa|vkd3d|dlls) "step_${1//-/_}" ;;
     *)
-      echo "usage: $0 [libdrm|wayland-protocols|wine|mesa|vkd3d|dlls]... | bundle [FILE] | unbundle FILE" >&2
+      echo "usage: $0 [libdrm|wayland-protocols|glslang|wine|mesa|vkd3d|dlls]..." >&2
+      echo "       $0 bundle [FILE] | unbundle FILE" >&2
       exit 1
       ;;
   esac
