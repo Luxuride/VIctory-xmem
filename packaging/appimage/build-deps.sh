@@ -43,6 +43,9 @@ GLSLANG=(glslang-16.7.0 glslang-src \
 PATHCCH=(api-ms-win-core-path-l1-1-0.def \
   https://raw.githubusercontent.com/mingw-w64/mingw-w64/v12.0.0/mingw-w64-crt/lib-common/api-ms-win-core-path-l1-1-0.def \
   946658a2f6df814110b250883adf49d81414b7eae1661951d5ccc5b139fbeed4)
+PATHCCH_HDR=(pathcch.h \
+  https://raw.githubusercontent.com/mingw-w64/mingw-w64/v12.0.0/mingw-w64-headers/include/pathcch.h \
+  2e98bbfc9d53629c176454b460423c2312972c57eadf52ec645f46362fd539a8)
 
 fetch() {
   local name=$1 url=$2 sum=$3 to=$tarballs/$(basename "${2%%#*}")
@@ -165,42 +168,66 @@ setup_step() {
 # vkd3d-proton links -lpathcch (deps/vkd3d/meson.build:108) for the
 # PathCchCombineEx and PathCchRemoveFileSpec calls in
 # deps/vkd3d/libs/vkd3d-common/platform.c. jammy's mingw-w64 is 8.0.0 and ships
-# pathcch.h without the import library, while bookworm's and trixie's ship both.
-# The library only maps the apiset api-ms-win-core-path-l1-1-0, which Wine and
-# Windows 8+ export, and mingw-w64 generates it from this .def, so dlltool can
-# make the same one here rather than borrow a newer distro's binary.
+# pathcch.h without the import library, and that header without PATHCCH_NONE,
+# which platform.c:302 passes to PathCchCombineEx; bookworm's and trixie's ship
+# both halves. So both come from the pinned mingw-w64 files here.
 #
-# It has to go into the toolchain's own lib directory: meson finds libraries
-# with the compiler, and a cross driver ignores LIBRARY_PATH (checked: the link
-# still resolved the toolchain copy), while the cross file setup.sh uses is
-# vkd3d's own and names the compiler by bare name.
+# The library only maps the apiset api-ms-win-core-path-l1-1-0, which Wine and
+# Windows 8+ export, and mingw-w64 generates it from the .def, so dlltool makes
+# the same one rather than borrowing a newer distro's binary. Both go into the
+# toolchain: meson finds libraries with the compiler, a cross driver ignores
+# LIBRARY_PATH (checked: the link still resolved the toolchain copy), and the
+# cross file setup.sh uses is vkd3d's own and names the compiler by bare name.
 step_pathcch() {
-  local dir=/usr/x86_64-w64-mingw32/lib probe=$deps/pathcch-probe.exe
+  local dir=/usr/x86_64-w64-mingw32 probe=$deps/pathcch-probe
   local def=$deps/${PATHCCH[0]} lib=$deps/mingw-compat/libpathcch.a
-  if printf 'int main(void){return 0;}' |
-     x86_64-w64-mingw32-gcc -x c - -o "$probe" -lpathcch 2>/dev/null; then
-    rm -f "$probe"
+  # The probe needs the header and the library, so a toolchain that has both
+  # is left alone: Fedora, Arch and the devcontainer never reach the rest.
+  mkdir -p "$deps"
+  cat >"$probe.c" <<'EOF'
+#include <windows.h>
+#include <pathcch.h>
+int main(void)
+{
+    wchar_t path[8];
+    return (int)PathCchCombineEx(path, 8, L"a", L"b", PATHCCH_NONE);
+}
+EOF
+  if x86_64-w64-mingw32-gcc "$probe.c" -o "$probe.exe" -lpathcch 2>/dev/null;
+  then
+    rm -f "$probe.c" "$probe.exe"
     echo "pathcch: the toolchain has it"
     return 0
   fi
-  rm -f "$probe"
   command -v x86_64-w64-mingw32-dlltool >/dev/null 2>&1 || {
     echo "x86_64-w64-mingw32-dlltool: not installed" >&2
     exit 1
   }
   fetch_file "${PATHCCH[1]}" "${PATHCCH[0]}" "${PATHCCH[2]}"
+  fetch_file "${PATHCCH_HDR[1]}" "${PATHCCH_HDR[0]}" "${PATHCCH_HDR[2]}"
   mkdir -p "$(dirname "$lib")"
   x86_64-w64-mingw32-dlltool -k -d "$def" -l "$lib"
-  if ! install -m644 "$lib" "$dir/libpathcch.a" 2>/dev/null; then
-    # A CI runner has passwordless sudo; a dev machine may not, and -n keeps
-    # this from stopping to ask in the middle of a build.
-    sudo -n install -m644 "$lib" "$dir/libpathcch.a" 2>/dev/null || {
-      echo "pathcch goes into $dir, which needs root:" >&2
-      echo "  sudo install -m644 $lib $dir/libpathcch.a" >&2
-      exit 1
-    }
+  install_root "$lib" "$dir/lib/libpathcch.a"
+  install_root "$deps/${PATHCCH_HDR[0]}" "$dir/include/pathcch.h"
+  # The same probe again, so a half-install fails here and not in vkd3d.
+  if ! x86_64-w64-mingw32-gcc "$probe.c" -o "$probe.exe" -lpathcch 2>/dev/null;
+  then
+    echo "pathcch: still does not compile and link against $dir" >&2
+    exit 1
   fi
-  echo "pathcch: $dir/libpathcch.a"
+  rm -f "$probe.c" "$probe.exe"
+  echo "pathcch: $dir/lib/libpathcch.a and $dir/include/pathcch.h"
+}
+
+# Installed into the toolchain, which for a distro package lives under a
+# root-owned path. A CI runner has passwordless sudo; a dev machine may not, and
+# -n keeps this from stopping to ask in the middle of a build.
+install_root() {
+  local from=$1 to=$2
+  install -m644 "$from" "$to" 2>/dev/null || sudo -n install -m644 "$from" "$to" 2>/dev/null || {
+    echo "$to needs root: run sudo install -m644 $from $to" >&2
+    exit 1
+  }
 }
 
 step_dlls() { ensure_meson; setup_step dlls; }
