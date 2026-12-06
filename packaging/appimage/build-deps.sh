@@ -269,8 +269,10 @@ step_wine() {
 }
 
 # What the bundle carries: the installed trees mkappdir.sh reads, and nothing
-# it does not (no sources, no build directories, no venv).
-BUNDLE=(libdrm-inst wayland-protocols-inst glslang-inst wine-inst mesa-inst dxc dlls
+# it does not (no sources, no build directories beyond the vkd3d one it reads
+# the DLLs from, no venv, and not the glslang and wayland-protocols only the
+# build above needs).
+BUNDLE=(libdrm-inst mesa-inst wine-inst dxc dxgi.dll d3dcompiler_47.dll
   vkd3d/build/libs)
 
 need_zstd() {
@@ -283,7 +285,8 @@ bundle() {
   for d in "${BUNDLE[@]}"; do
     if [ -e "$deps/$d" ]; then have+=("$d"); fi
   done
-  for d in wine-inst mesa-inst; do
+  # A bundle the AppImage job cannot assemble from is worse than no bundle.
+  for d in "${BUNDLE[@]}"; do
     [ -e "$deps/$d" ] || { echo "nothing to bundle: deps/$d is missing" >&2; exit 1; }
   done
   mkdir -p "$(dirname "$out")"
